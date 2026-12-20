@@ -35,11 +35,12 @@ const showRebootConfirm = ref(false)
 async function fetchDevice(silent = false) {
   if (!silent) loading.value = true
   else refreshing.value = true
+  status.value = null
   try {
     const { data: res } = await portalApi.device()
     ont.value = res.data || null
     status.value = res.status || null
-  } catch { /* no device */ }
+  } catch { message.error('Gagal memuat status perangkat') }
   loading.value = false
   refreshing.value = false
 }
@@ -59,10 +60,14 @@ async function saveWifi() {
   }
   savingWifi.value = true
   try {
-    await portalApi.setDeviceWifi({ ssid: wifiForm.value.ssid, password: wifiForm.value.password })
-    message.success('Pengaturan WiFi berhasil diperbarui')
+    const response = await portalApi.setDeviceWifi({ ssid: wifiForm.value.ssid, password: wifiForm.value.password })
+    if (response.status === 202) {
+      message.warning(response.data?.message || 'Perubahan WiFi menunggu konfirmasi perangkat')
+    } else {
+      message.success('Pengaturan WiFi berhasil diperbarui')
+      await fetchDevice(true)
+    }
     showWifiModal.value = false
-    await fetchDevice(true)
   } catch (e: any) {
     message.error(e?.response?.data?.error || 'Gagal mengubah WiFi')
   }
@@ -73,8 +78,13 @@ async function reboot() {
   rebooting.value = true
   showRebootConfirm.value = false
   try {
-    await portalApi.rebootDevice()
-    message.success('Perangkat sedang direstart. Koneksi akan kembali dalam 1-2 menit.')
+    const response = await portalApi.rebootDevice()
+    status.value = null
+    if (response.status === 202) {
+      message.warning(response.data?.message || 'Perintah restart menunggu konfirmasi perangkat')
+    } else {
+      message.success('Perangkat sedang direstart. Koneksi akan kembali dalam 1-2 menit.')
+    }
   } catch (e: any) {
     message.error(e?.response?.data?.error || 'Gagal merestart perangkat')
   }
@@ -133,7 +143,7 @@ onMounted(() => fetchDevice())
           <div class="device-header-right">
             <span class="online-badge" :class="isOnline ? 'badge-online' : 'badge-offline'">
               <n-icon :component="isOnline ? OnlineIcon : OfflineIcon" :size="12" />
-              {{ isOnline ? 'Online' : 'Offline' }}
+              {{ isOnline ? 'Online' : 'Belum terverifikasi' }}
             </span>
             <button class="refresh-btn" :class="{ spinning: refreshing }" @click="fetchDevice(true)">
               <n-icon :component="RefreshIcon" :size="18" />

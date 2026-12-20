@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { h, ref, onMounted, onUnmounted, computed } from 'vue'
+import { h, ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NCard, NDataTable, NButton, NSpace, NInput, NTag, NPopconfirm,
-  NModal, NForm, NFormItem, NSelect, NText, useMessage
+  NModal, NForm, NFormItem, NSelect, NText, NPagination, useMessage
 } from 'naive-ui'
 import { ontApi, customerApi } from '../../api'
 
@@ -12,6 +12,11 @@ const message = useMessage()
 const loading = ref(false)
 const data = ref<any[]>([])
 const search = ref('')
+const appliedSearch = ref('')
+const page = ref(1)
+const perPage = 20
+const total = ref(0)
+let fetchSequence = 0
 const showModal = ref(false)
 const saving = ref(false)
 const editId = ref<string | null>(null)
@@ -50,7 +55,8 @@ function resetForm() {
 }
 
 const statusMap: Record<string, { type: 'success' | 'error' | 'info' | 'default'; label: string }> = {
-  active: { type: 'success', label: 'Active' },
+  active: { type: 'info', label: 'Aktif' },
+  discovered: { type: 'info', label: 'Belum ditautkan' },
   online: { type: 'success', label: 'Online' },
   offline: { type: 'error', label: 'Offline' },
   registered: { type: 'info', label: 'Registered' },
@@ -68,7 +74,16 @@ const columns = [
       return h(NTag, { type: s.type, size: 'small', round: true }, () => s.label)
     }
   },
-  { title: 'Serial Number', key: 'serial_number', render: (r: any) => h('span', { style: 'font-family: monospace' }, r.serial_number) },
+  {
+    title: 'Serial Number', key: 'serial_number',
+    render: (r: any) => h('div', {}, [
+      h('span', { style: 'font-family: monospace' }, r.serial_number),
+      r.acs_ownership_verified === false ? h('div', { style: 'margin-top: 6px; max-width: 320px' }, [
+        h(NTag, { type: 'info', size: 'small' }, () => 'Menunggu verifikasi ACS'),
+        h('div', { style: 'font-size: 12px; color: var(--app-text-secondary); margin-top: 4px' }, 'Gunakan akun PPPoE pelanggan pada modem agar kepemilikannya dapat diverifikasi.'),
+      ]) : null,
+    ]),
+  },
   { title: 'Vendor', key: 'vendor', render: (r: any) => r.vendor || '-' },
   { title: 'Model', key: 'model', render: (r: any) => r.model || '-' },
   { title: 'Pelanggan', key: 'customer', render: (r: any) => r.customer?.name || r.customer_name || '-' },
@@ -121,34 +136,33 @@ async function handleDelete(id: string) {
   catch { message.error('Gagal menghapus') }
 }
 
-async function fetchData() {
+async function fetchData(requestedPage = page.value, query = appliedSearch.value) {
+  const sequence = ++fetchSequence
   loading.value = true
   try {
-    const res = await ontApi.list({ search: search.value })
-    // More robust extraction
-    const body = res.data
-    const raw = body?.data || body?.onts || (Array.isArray(body) ? body : [])
+    let res = await ontApi.list({ search: query, page: requestedPage, per_page: perPage })
+    let body = res.data
+    const lastPage = Math.max(1, Math.ceil(Number(body?.total || 0) / perPage))
+    // Deleting the final row on a page can move the last available page back.
+    if (requestedPage > lastPage) {
+      requestedPage = lastPage
+      res = await ontApi.list({ search: query, page: requestedPage, per_page: perPage })
+      body = res.data
+    }
+    if (sequence !== fetchSequence) return
+    const raw = body?.data || []
     data.value = Array.isArray(raw) ? raw : []
-  } catch { message.error('Gagal memuat data') }
-  loading.value = false
+    total.value = Number(body?.total || 0)
+    page.value = requestedPage
+    appliedSearch.value = query
+  } catch {
+    if (sequence === fetchSequence) message.error('Gagal memuat data')
+  } finally {
+    if (sequence === fetchSequence) loading.value = false
+  }
 }
 
-const filteredData = computed(() => {
-  const items = data.value || []
-  if (!search.value) return items
-  const q = search.value.toLowerCase()
-  return items.filter((r: any) =>
-    r.serial_number?.toLowerCase().includes(q) ||
-    r.vendor?.toLowerCase().includes(q) ||
-    r.model?.toLowerCase().includes(q) ||
-    r.customer?.name?.toLowerCase().includes(q) ||
-    r.customer_name?.toLowerCase().includes(q)
-  )
-})
-
-const onlineCount = computed(() => data.value.filter(r => r.status === 'online').length)
-
-onMounted(fetchData)
+onMounted(() => fetchData())
 </script>
 
 <template>
@@ -158,14 +172,13 @@ onMounted(fetchData)
         <div class="ont-header">
           <span class="ont-title">ONT (Optical Network Terminal)</span>
           <div class="ont-tags">
-            <n-tag type="success" size="small" round>{{ onlineCount }} Online</n-tag>
-            <n-tag type="default" size="small" round>{{ data.length }} Total</n-tag>
+            <n-tag type="default" size="small" round>{{ total }} Total</n-tag>
           </div>
         </div>
       </template>
       <template #header-extra>
         <div class="ont-actions">
-          <n-input v-model:value="search" placeholder="Cari ONT..." clearable @clear="fetchData" @keyup.enter="fetchData" :style="{ width: isMobile ? '100%' : '200px' }" />
+          <n-input v-model:value="search" placeholder="Cari serial / MAC / pelanggan..." clearable @clear="fetchData(1, '')" @keyup.enter="fetchData(1, search)" :style="{ width: isMobile ? '100%' : '240px' }" />
           <n-button type="primary" @click="resetForm(); fetchCustomers(); showModal = true" :style="isMobile ? { width: '100%' } : {}">
             + {{ isMobile ? 'Tambah' : 'Tambah ONT' }}
           </n-button>
@@ -180,11 +193,11 @@ onMounted(fetchData)
         <div v-if="loading" style="text-align: center; padding: 32px 0">
           <n-text depth="3">Memuat data...</n-text>
         </div>
-        <div v-else-if="!filteredData.length" style="text-align: center; padding: 32px 0">
+        <div v-else-if="!data.length" style="text-align: center; padding: 32px 0">
           <n-text depth="3">Tidak ada data ONT</n-text>
         </div>
         <div v-else class="ont-card-grid">
-          <div v-for="r in filteredData" :key="r.id" class="ont-card" @click="vueRouter.push(`/onts/${r.id}`)">
+          <div v-for="r in data" :key="r.id" class="ont-card" @click="vueRouter.push(`/onts/${r.id}`)">
             <div class="ont-card-head">
               <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0">
                 <n-tag :type="statusInfo(r.status).type" size="small" round>{{ statusInfo(r.status).label }}</n-tag>
@@ -199,6 +212,10 @@ onMounted(fetchData)
               </div>
             </div>
             <div class="ont-card-body">
+              <div v-if="r.acs_ownership_verified === false">
+                <n-tag type="info" size="small">Menunggu verifikasi ACS</n-tag>
+                <p style="font-size: 12px; color: var(--app-text-secondary); margin: 6px 0">Gunakan akun PPPoE pelanggan pada modem agar kepemilikannya dapat diverifikasi.</p>
+              </div>
               <div class="ont-card-row" v-if="r.vendor || r.model">
                 <span class="ont-label">Perangkat</span>
                 <span>{{ [r.vendor, r.model].filter(Boolean).join(' · ') || '-' }}</span>
@@ -211,6 +228,17 @@ onMounted(fetchData)
           </div>
         </div>
       </div>
+      <n-space justify="center" style="margin-top: 16px">
+        <n-pagination
+          :page="page"
+          :page-size="perPage"
+          :item-count="total"
+          :disabled="loading"
+          :simple="isMobile"
+          :page-slot="isMobile ? 3 : 7"
+          @update:page="nextPage => fetchData(nextPage)"
+        />
+      </n-space>
     </n-card>
   </n-space>
 

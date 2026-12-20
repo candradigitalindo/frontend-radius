@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi, userApi } from '../api'
 import { AUTH_SESSION_CLEARED_EVENT, clearAuthSession, getStoredAccessToken, persistAuthSession, persistTenantId } from '../api/authSession'
+import { isSubscriptionExpired } from '../utils/subscription'
 
 interface User {
   id: string
@@ -36,21 +37,23 @@ export const useAuthStore = defineStore('auth', () => {
   // Load cached user instantly (no API call)
   const user = ref<User | null>(loadCachedUser())
   const userRequest = ref<Promise<User | null> | null>(null)
+  let initialized = false
+  let sessionVersion = 0
   const isAuthenticated = computed(() => !!user.value)
   const tenantId = computed(() => user.value?.tenant_id || '')
 
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
+    sessionVersion++
+    initialized = false
     user.value = null
     userRequest.value = null
     saveCachedUser(null)
+    sessionStorage.removeItem('sub_expired_data')
   })
 
   async function login(email: string, password: string, tenant_id?: string) {
     const { data } = await authApi.login({ email, password, tenant_id })
-    persistAuthSession(data)
-    user.value = data.user
-    saveCachedUser(data.user)
-    if (data.user?.tenant_id) persistTenantId(data.user.tenant_id)
+    setAuth(data)
     // Load preferences
     try {
       const { data: prefs } = await userApi.getPreferences()
@@ -59,53 +62,63 @@ export const useAuthStore = defineStore('auth', () => {
     } catch { /* ignore */ }
   }
 
-  async function fetchUser() {
-    // If fetch already in-flight, return existing promise
-    if (userRequest.value) return userRequest.value
-
-    userRequest.value = (async () => {
-    try {
-      const { data } = await authApi.me()
-      user.value = data
-      saveCachedUser(data)
-      if (data?.tenant_id) persistTenantId(data.tenant_id)
-      return data
-    } catch (error: any) {
-        const is401 = error.response?.status === 401
-        if (is401) {
-          // Token expired / invalid — but we might have cached user data
-          const cached = loadCachedUser()
-          if (cached) {
-            // Keep using cached data; don't force logout yet
-            // Real API calls that fail 401 will trigger refresh via axios interceptor
-            user.value = cached
-            return cached
+  async function fetchUser(options: { requireFresh?: boolean } = {}) {
+    const version = sessionVersion
+    // Share the network request, but let callers decide whether cached data is
+    // acceptable. Subscription checks must never mistake a fallback for fresh data.
+    if (!userRequest.value) {
+      let request: Promise<User | null> | null = null
+      request = (async () => {
+        try {
+          const { data } = await Promise.resolve().then(() => authApi.me())
+          if (version !== sessionVersion) throw new Error('Auth session changed')
+          if (!data || typeof data.id !== 'string' || !data.id || typeof data.role !== 'string' || !data.role) {
+            throw new Error('Invalid user response')
           }
-          // No cache either — clear everything
-          user.value = null
-          saveCachedUser(null)
+          const isStaff = data.role !== 'superadmin' && data.role !== 'customer'
+          if (isStaff && user.value?.plan && (typeof data.plan !== 'string' || !data.plan.trim())) {
+            throw new Error('Missing subscription status in user response')
+          }
+          if (data.plan_expires_at != null &&
+            (typeof data.plan_expires_at !== 'string' || !Number.isFinite(new Date(data.plan_expires_at).getTime()))) {
+            throw new Error('Invalid subscription expiry in user response')
+          }
+          user.value = data
+          saveCachedUser(data)
+          if (data.tenant_id) persistTenantId(data.tenant_id)
+          if (!isSubscriptionExpired(data)) sessionStorage.removeItem('sub_expired_data')
+          return data
+        } finally {
+          if (userRequest.value === request) userRequest.value = null
         }
-        return user.value
-      } finally {
-        userRequest.value = null
-      }
-    })()
+      })()
+      userRequest.value = request
+    }
 
-    return userRequest.value
+    try {
+      return await userRequest.value
+    } catch (error: any) {
+      // A final 401 means the interceptor could not restore the session. Do not
+      // resurrect the old cached profile after it has cleared authentication.
+      if (error.response?.status === 401 && version === sessionVersion) clearAuthSession()
+      if (options.requireFresh) throw error
+      return user.value
+    }
   }
 
   function logout() {
-    user.value = null
-    userRequest.value = null
-    saveCachedUser(null)
     clearAuthSession()
   }
 
   function setAuth(data: any) {
     persistAuthSession(data)
+    sessionVersion++
+    initialized = true
+    userRequest.value = null
     user.value = data.user
     saveCachedUser(data.user)
     if (data.user?.tenant_id) persistTenantId(data.user.tenant_id)
+    sessionStorage.removeItem('sub_expired_data')
   }
 
   const role = computed(() => user.value?.role || '')
@@ -114,6 +127,7 @@ export const useAuthStore = defineStore('auth', () => {
   const isStaff = computed(() => role.value !== '' && role.value !== 'superadmin' && role.value !== 'customer')
 
   function init() {
+    if (initialized) return
     const token = getStoredAccessToken()
     if (!token) {
       user.value = null
@@ -121,11 +135,10 @@ export const useAuthStore = defineStore('auth', () => {
       saveCachedUser(null)
       return
     }
-    // Don't eagerly fetch /auth/me — use cached data first
-    // Real API calls will trigger refresh if token is expired
-    if (!user.value) {
-      void fetchUser()
-    }
+    initialized = true
+    // Show the cached profile immediately, then reconcile it once per startup.
+    // Token refresh alone does not update the tenant's subscription dates.
+    void fetchUser()
   }
 
   return { user, isAuthenticated, tenantId, role, isSuperAdmin, isCustomer, isStaff, login, fetchUser, logout, init, setAuth }

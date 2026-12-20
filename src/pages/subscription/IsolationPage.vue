@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, onUnmounted, computed } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   NCard, NButton, NSpace, NTag, NText, NSpin, NAlert,
   NRadioGroup, NRadioButton, useMessage
@@ -8,10 +9,12 @@ import { subscriptionApi, tenantApi } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { useThemeStore } from '../../stores/theme'
 import BankTransferModal from '../../components/BankTransferModal.vue'
+import { isSubscriptionExpired } from '../../utils/subscription'
 
 const message = useMessage()
 const authStore = useAuthStore()
 const themeStore = useThemeStore()
+const router = useRouter()
 
 const loading = ref(true)
 const paying = ref(false)
@@ -21,6 +24,11 @@ const selectedPlanId = ref('')
 const duration = ref<1 | 12>(1)
 const showBankTransferModal = ref(false)
 const bankTransferInfo = ref<any>(null)
+const checkingSubscription = ref(false)
+const subscriptionCheckError = ref('')
+let subscriptionCheck: Promise<boolean> | null = null
+let subscriptionTimer: ReturnType<typeof setInterval> | undefined
+let pageActive = true
 
 const expiredData = computed(() => {
   try {
@@ -29,7 +37,7 @@ const expiredData = computed(() => {
   } catch { return null }
 })
 
-const tenantInfo = computed(() => expiredData.value?.tenant || authStore.user)
+const tenantInfo = computed(() => authStore.user || expiredData.value?.tenant)
 const planName = computed(() => tenantInfo.value?.plan || 'Trial')
 const expiresAt = computed(() => {
   const d = tenantInfo.value?.plan_expires_at
@@ -84,6 +92,10 @@ function loadSnapScript(sandbox: boolean): Promise<void> {
 }
 
 async function handlePay() {
+  if (paying.value) return
+  // A renewal may have been confirmed while this page was open.
+  if (!await refreshSubscription()) return
+  if (paying.value || !pageActive) return
   if (!selectedPlanId.value) {
     message.warning('Pilih paket terlebih dahulu')
     return
@@ -129,12 +141,57 @@ function handleLogout() {
   window.location.href = '/login'
 }
 
+// Only a successful server check may unlock access or offer another renewal.
+function refreshSubscription(): Promise<boolean> {
+  if (subscriptionCheck) return subscriptionCheck
+  checkingSubscription.value = true
+  subscriptionCheckError.value = ''
+  subscriptionCheck = (async () => {
+    try {
+      const user = await authStore.fetchUser({ requireFresh: true })
+      if (!pageActive || !user) return false
+      sessionStorage.removeItem('sub_expired_data')
+      if (!isSubscriptionExpired(user)) {
+        await router.replace('/')
+        return false
+      }
+      return true
+    } catch {
+      if (pageActive) {
+        subscriptionCheckError.value = 'Status langganan belum dapat diperiksa. Silakan coba lagi.'
+      }
+      return false
+    } finally {
+      checkingSubscription.value = false
+      subscriptionCheck = null
+    }
+  })()
+  return subscriptionCheck
+}
+
+function refreshWhenVisible() {
+  if (document.visibilityState === 'visible') void refreshSubscription()
+}
+
 onMounted(async () => {
+  window.addEventListener('focus', refreshWhenVisible)
+  document.addEventListener('visibilitychange', refreshWhenVisible)
+  subscriptionTimer = setInterval(refreshWhenVisible, 60000)
+  await refreshSubscription()
+  if (!pageActive) return
   await fetchPlans()
+  if (!pageActive) return
   try {
     const { data } = await tenantApi.current()
     tenantDetail.value = data?.data || data || {}
   } catch { /* non-fatal — snap.js will load without data-client-key */ }
+})
+
+onUnmounted(() => {
+  pageActive = false
+  if (subscriptionTimer) clearInterval(subscriptionTimer)
+  window.removeEventListener('focus', refreshWhenVisible)
+  document.removeEventListener('visibilitychange', refreshWhenVisible)
 })
 </script>
 
@@ -184,6 +241,15 @@ onMounted(async () => {
       <div class="iso-subtitle">
         Akses layanan tidak tersedia karena masa langganan telah berakhir.
         Perpanjang sekarang untuk melanjutkan penggunaan.
+      </div>
+
+      <div style="text-align:center;margin:16px 0">
+        <n-button :loading="checkingSubscription" @click="refreshSubscription">
+          Periksa Status Langganan
+        </n-button>
+        <div v-if="subscriptionCheckError" role="alert" style="margin-top:8px;color:#d97706">
+          {{ subscriptionCheckError }}
+        </div>
       </div>
 
       <!-- Info card -->
@@ -279,7 +345,7 @@ onMounted(async () => {
               type="primary"
               size="large"
               :loading="paying"
-              :disabled="loading"
+              :disabled="loading || checkingSubscription || !!subscriptionCheckError"
               @click="handlePay"
               style="width:100%;background:#ff1744;border-color:#ff1744;border-radius:10px;font-size:15px;height:48px"
             >

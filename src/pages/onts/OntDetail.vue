@@ -41,9 +41,15 @@ function rxPowerTagType(rx: number | null): any {
 }
 
 const statusMap: Record<string, { type: any; label: string }> = {
+  active: { type: 'info', label: 'Aktif' },
+  discovered: { type: 'info', label: 'Belum ditautkan' },
   online: { type: 'success', label: 'Online' },
   offline: { type: 'error', label: 'Offline' },
   registered: { type: 'info', label: 'Registered' },
+}
+
+function statusInfo(status: string) {
+  return statusMap[status] || { type: 'default', label: status || 'Belum diketahui' }
 }
 
 async function fetchData() {
@@ -71,11 +77,13 @@ onMounted(fetchData)
         <div class="detail-header">
           <n-button text @click="router.push('/onts')">← ONT</n-button>
           <span class="detail-sn">{{ ont.serial_number }}</span>
-          <n-tag v-if="ont.status" :type="(statusMap[ont.status] || statusMap.offline).type" size="small" round>
-            {{ (statusMap[ont.status] || statusMap.offline).label }}
+          <n-tag v-if="ont.status" :type="statusInfo(ont.status).type" size="small" round>
+            {{ statusInfo(ont.status).label }}
           </n-tag>
+          <n-tag v-if="ont.acs_ownership_verified === false" type="info" size="small">Menunggu verifikasi ACS</n-tag>
         </div>
       </template>
+      <p v-if="ont.acs_ownership_verified === false" style="font-size: 12px; color: var(--app-text-secondary); margin: 0">Gunakan akun PPPoE pelanggan pada modem agar kepemilikannya dapat diverifikasi.</p>
     </n-card>
 
     <!-- Signal Stats -->
@@ -120,8 +128,8 @@ onMounted(fetchData)
           <span style="font-family: monospace">{{ ont.serial_number }}</span>
         </n-descriptions-item>
         <n-descriptions-item label="Status">
-          <n-tag v-if="ont.status" :type="(statusMap[ont.status] || statusMap.offline).type" size="small">
-            {{ (statusMap[ont.status] || statusMap.offline).label }}
+          <n-tag v-if="ont.status" :type="statusInfo(ont.status).type" size="small">
+            {{ statusInfo(ont.status).label }}
           </n-tag>
         </n-descriptions-item>
         <n-descriptions-item label="Vendor">{{ ont.vendor || '-' }}</n-descriptions-item>

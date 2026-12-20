@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { clearAuthSession, getStoredAccessToken } from '../api/authSession'
+import { isSubscriptionExpired } from '../utils/subscription'
 
 // Helper: declare route meta types
 declare module 'vue-router' {
@@ -284,18 +285,18 @@ router.beforeEach(async (to, _from, next) => {
       }
     }
 
-    // Subscription guard — redirect to isolation page only when subscription is expired.
-    // Logic mirrors backend isExpired():
-    //   - No plan_expires_at → always active (trial/free/gratis/etc.)
-    //   - plan_expires_at in the past AND plan not free/gratis → expired → isolasi
+    // A cached expiry can predate an admin renewal. Recheck with the server
+    // before blocking access, without making every route navigation fetch a user.
     if (isStaffRole && to.name !== 'subscription' && to.name !== 'isolasi' && to.name !== 'select-plan') {
-      const u = authStore.user as any
-      const plan = (u?.plan || '').toLowerCase().trim()
-      const expiresAt = u?.plan_expires_at
-      const isFreeplan = plan === 'gratis' || plan === 'free' || plan === 'trial' || plan === ''
-      const isExpired = !isFreeplan && expiresAt && new Date(expiresAt) < new Date()
-      if (isExpired) {
-        return next('/isolasi')
+      if (isSubscriptionExpired(authStore.user)) {
+        try {
+          await authStore.fetchUser({ requireFresh: true })
+        } catch {
+          if (!getStoredAccessToken() || !authStore.user) return next('/login')
+          return next('/isolasi')
+        }
+        if (!authStore.user) return next('/login')
+        if (isSubscriptionExpired(authStore.user)) return next('/isolasi')
       }
     }
   }
