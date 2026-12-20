@@ -168,8 +168,13 @@ async function handleSaveConnection() {
       // '' = lepas port; backend otomatis melepas port bila tipe bukan ftth
       odp_port_id: isFtth ? (connForm.value.odp_port_id || '') : '',
     }
-    await customerApi.updateAccess(id, payload)
-    message.success('Akses koneksi diperbarui')
+    const response = await customerApi.updateAccess(id, payload)
+    const result = response.data?.data || response.data
+    if (response.status === 202 || result?.device_sync_status === 'pending') {
+      message.warning(result?.message || 'Akses tersimpan. Perubahan modem menunggu konfirmasi perangkat.')
+    } else {
+      message.success('Akses koneksi diperbarui')
+    }
     showConnectionModal.value = false
     fetchData()
   } catch (e: any) { message.error(e.response?.data?.error || 'Gagal menyimpan') }
@@ -205,11 +210,22 @@ const wifiForm = ref({ ssid: '', password: '', security: '' })
 
 const securityModeOptions = [
   { label: 'Tanpa Password (Terbuka)', value: 'None' },
-  { label: 'WEP (Kurang Aman)', value: 'WEP' },
   { label: 'WPA (Aman)', value: 'WPA' },
   { label: 'WPA2 (Sangat Aman)', value: '11i' },
   { label: 'WPA/WPA2 (Kompatibel)', value: 'WPAand11i' },
 ]
+
+function normalizeWifiSecurity(sec?: string): string {
+  switch ((sec || '').trim()) {
+    case 'None': return 'None'
+    case 'WPA': return 'WPA'
+    case '11i':
+    case 'WPA2': return '11i'
+    case 'WPAand11i':
+    case 'WPA/WPA2': return 'WPAand11i'
+    default: return 'WPAand11i'
+  }
+}
 
 async function fetchOntStatus(forceSync = false) {
   if (!customer.value.ont?.id) return
@@ -228,22 +244,37 @@ async function fetchOntStatus(forceSync = false) {
   if (ontStatus.value?.wifi) {
     wifiForm.value.ssid = ontStatus.value.wifi.ssid || ''
     wifiForm.value.password = ontStatus.value.wifi.password || ''
-    wifiForm.value.security = ontStatus.value.wifi.security || 'WPAand11i'
+    wifiForm.value.security = normalizeWifiSecurity(ontStatus.value.wifi.security)
   }
 }
 
 async function handleSaveWifi() {
-  if (!customer.value.ont?.id) return
-  if (!wifiForm.value.ssid) { message.warning('SSID tidak boleh kosong'); return }
+  if (!customer.value.ont?.id || wifiSaving.value) return
+  const ssid = wifiForm.value.ssid
+  const security = normalizeWifiSecurity(wifiForm.value.security)
+  const password = security === 'None' ? '' : wifiForm.value.password
+  if (!ssid) { message.warning('SSID tidak boleh kosong'); return }
+  if (new TextEncoder().encode(ssid).length > 32) {
+    message.warning('SSID maksimal 32 karakter/byte')
+    return
+  }
+  if (security !== 'None' && password && (password.length < 8 || password.length > 63)) {
+    message.warning('Password WiFi harus 8-63 karakter (atau kosongkan untuk mempertahankan password lama)')
+    return
+  }
   wifiSaving.value = true
   try {
-    await ontApi.wifi(customer.value.ont.id, {
-      ssid: wifiForm.value.ssid,
-      password: wifiForm.value.password,
-      security: wifiForm.value.security,
+    const response = await ontApi.wifi(customer.value.ont.id, {
+      ssid,
+      password,
+      security,
     })
-    message.success('Pengaturan WiFi diperbarui')
-    setTimeout(() => fetchOntStatus(true), 1000)
+    if (response.status === 202) {
+      message.warning(response.data?.message || 'Perubahan WiFi menunggu konfirmasi perangkat')
+    } else {
+      message.success('Pengaturan WiFi diperbarui')
+      setTimeout(() => fetchOntStatus(true), 1000)
+    }
   } catch (err: any) {
     message.error(err.response?.data?.error || 'Gagal memperbarui WiFi')
   } finally {
@@ -260,10 +291,14 @@ async function handleRebootOnt() {
     negativeText: 'Batal',
     onPositiveClick: async () => {
       try {
-        await ontApi.reboot(customer.value.ont.id)
-        message.success('Perintah reboot dikirim')
-      } catch {
-        message.error('Gagal mengirim perintah reboot')
+        const response = await ontApi.reboot(customer.value.ont.id)
+        if (response.status === 202) {
+          message.warning(response.data?.message || 'Perintah reboot menunggu konfirmasi perangkat')
+        } else {
+          message.success('Perintah reboot dikirim')
+        }
+      } catch (err: any) {
+        message.error(err.response?.data?.error || 'Gagal mengirim perintah reboot')
       }
     },
   })
@@ -660,16 +695,16 @@ onUnmounted(() => { if (tickTimer) clearInterval(tickTimer) })
     </div>
 
     <!-- MODALS -->
-    <n-modal v-model:show="showOntModal" preset="card" title="Manajemen Perangkat ONT" style="width: 700px">
+    <n-modal v-model:show="showOntModal" preset="card" title="Manajemen Perangkat ONT" style="width: min(700px, 95vw)">
       <div v-if="ontStatus">
-        <n-grid :cols="2" :x-gap="24">
+        <n-grid cols="1 m:2" responsive="screen" :x-gap="24" :y-gap="16">
           <n-grid-item>
             <div class="modal-label-small">PENGATURAN WIFI</div>
             <n-form label-placement="top" size="small">
-              <n-form-item label="SSID"><n-input v-model:value="wifiForm.ssid" /></n-form-item>
+              <n-form-item label="SSID"><n-input v-model:value="wifiForm.ssid" maxlength="32" show-count placeholder="Nama jaringan WiFi" /></n-form-item>
               <n-form-item label="Security"><n-select v-model:value="wifiForm.security" :options="securityModeOptions" /></n-form-item>
-              <n-form-item label="Password"><n-input v-model:value="wifiForm.password" type="password" show-password-toggle /></n-form-item>
-              <n-button type="primary" block :loading="wifiSaving" @click="handleSaveWifi">Simpan Perubahan</n-button>
+              <n-form-item label="Password"><n-input v-model:value="wifiForm.password" type="password" show-password-toggle :disabled="wifiForm.security === 'None'" :placeholder="wifiForm.security === 'None' ? 'Tanpa password (jaringan terbuka)' : 'Minimal 8 karakter (kosongkan jika tidak diubah)'" /></n-form-item>
+              <n-button type="primary" block :loading="wifiSaving" :disabled="wifiSaving" @click="handleSaveWifi">Simpan Perubahan</n-button>
             </n-form>
           </n-grid-item>
           <n-grid-item>

@@ -10,6 +10,7 @@ const router = useRouter()
 const message = useMessage()
 const dialog = useDialog()
 const loading = ref(false)
+const deletingId = ref<string | null>(null)
 const data = ref<any[]>([])
 const search = ref('')
 const page = ref(1)
@@ -161,16 +162,18 @@ async function drawerActivate() {
   } catch { message.error('Gagal mengaktifkan pelanggan') }
 }
 function drawerDelete() {
-  if (!det.value) return
+  if (!det.value || deletingId.value) return
   const id = det.value.id
-  dialog.error({
+  const d = dialog.error({
     title: 'Hapus Pelanggan',
     content: `Yakin hapus ${det.value.name}? Data pelanggan akan dihapus permanen.`,
     positiveText: 'Hapus',
     negativeText: 'Batal',
     onPositiveClick: async () => {
-      showDrawer.value = false
-      await handleDelete(id)
+      d.loading = true
+      const ok = await handleDelete(id)
+      d.loading = false
+      if (ok) showDrawer.value = false
     },
   })
 }
@@ -280,8 +283,8 @@ const columns: DataTableColumns<any> = [
               onClick: (e: MouseEvent) => { e.stopPropagation(); handleActivate(row) },
             }, { default: () => h('span', { innerHTML: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>' }) })
           : null,
-      h(NPopconfirm, { onPositiveClick: () => handleDelete(row.id) }, {
-        trigger: () => h(NButton, { size: 'small', quaternary: true, type: 'error', title: 'Hapus', style: 'padding:0 6px;min-width:28px', onClick: (e: MouseEvent) => e.stopPropagation() }, {
+      h(NPopconfirm, { onPositiveClick: () => { void handleDelete(row.id) } }, {
+        trigger: () => h(NButton, { size: 'small', quaternary: true, type: 'error', title: 'Hapus', loading: deletingId.value === row.id, disabled: deletingId.value !== null, style: 'padding:0 6px;min-width:28px', onClick: (e: MouseEvent) => e.stopPropagation() }, {
           default: () => h('span', { innerHTML: '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>' }),
         }),
         default: () => 'Yakin hapus pelanggan ini?',
@@ -326,9 +329,22 @@ async function handleActivate(row: any) {
   catch { message.error('Gagal mengaktifkan pelanggan') }
 }
 
-async function handleDelete(id: string) {
-  try { await customerApi.delete(id); message.success('Pelanggan berhasil dihapus'); fetchData(); fetchStats() }
-  catch { message.error('Gagal menghapus pelanggan') }
+async function handleDelete(id: string): Promise<boolean> {
+  if (deletingId.value) return false
+  deletingId.value = id
+  try {
+    await customerApi.delete(id)
+    data.value = data.value.filter(r => r.id !== id)
+    total.value = Math.max(0, total.value - 1)
+    message.success('Pelanggan berhasil dihapus')
+    await Promise.all([fetchData(), fetchStats()])
+    return true
+  } catch {
+    message.error('Gagal menghapus pelanggan')
+    return false
+  } finally {
+    deletingId.value = null
+  }
 }
 
 function handlePageChange(p: number) { page.value = p; fetchData() }
@@ -473,9 +489,9 @@ onMounted(() => { fetchData(); fetchStats() })
                 <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
               </template>
             </n-button>
-            <n-popconfirm @positive-click="handleDelete(row.id)">
+            <n-popconfirm @positive-click="void handleDelete(row.id)">
               <template #trigger>
-                <n-button size="tiny" quaternary type="error" title="Hapus" class="maction-btn">
+                <n-button size="tiny" quaternary type="error" title="Hapus" class="maction-btn" :loading="deletingId === row.id" :disabled="deletingId !== null">
                   <template #icon>
                     <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
                   </template>
@@ -665,7 +681,7 @@ onMounted(() => { fetchData(); fetchStats() })
               </template>
               Aktifkan
             </n-button>
-            <n-button type="error" secondary @click="drawerDelete" title="Hapus data pelanggan ini secara permanen">
+            <n-button type="error" secondary :loading="deletingId === det?.id" :disabled="deletingId !== null" @click="drawerDelete" title="Hapus data pelanggan ini secara permanen">
               <template #icon>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
               </template>
